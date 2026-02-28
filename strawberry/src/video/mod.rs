@@ -27,6 +27,15 @@ pub struct Streamer<T: Frame + Send + Sync> {
     audio_queue: Arc<Mutex<VecDeque<u8>>>,
 }
 
+impl<T: Frame + Send + Sync> Clone for Streamer<T> {
+    fn clone(&self) -> Self {
+        Self {
+            send: self.send.clone(),
+            audio_queue: self.audio_queue.clone(),
+        }
+    }
+}
+
 impl<T: Frame + Send + Sync + 'static> Streamer<T> {
     pub async fn new() -> Result<Self, Error> {
         let (send, recv) = watch::channel(None);
