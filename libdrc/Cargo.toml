@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-ffmpeg-next = "8.0.0"
+ez-ffmpeg = "0.10.0"
 snafu = "0.8.9"
 
 [build-dependencies]
