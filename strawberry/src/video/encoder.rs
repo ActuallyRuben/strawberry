@@ -1,13 +1,17 @@
 use snafu::{ResultExt, Snafu, ensure};
 use std::ffi::c_void;
 use strawberry_x264::{Colorspace, Encoding, Image, Preset, Tune};
-use x264_sys::{X264_ANALYSE_PSUB16x16, X264_CSP_I420, X264_KEYINT_MAX_INFINITE, X264_LOG_INFO, X264_RC_CQP, x264_nal_t, x264_t, X264_ME_UMH, X264_B_ADAPT_TRELLIS, X264_DIRECT_PRED_AUTO, X264_ANALYSE_PSUB8x8, X264_ANALYSE_I8x8, X264_RC_CRF, X264_RC_ABR};
+use x264_sys::{
+    X264_ANALYSE_I8x8, X264_ANALYSE_PSUB8x8, X264_ANALYSE_PSUB16x16, X264_B_ADAPT_TRELLIS,
+    X264_CSP_I420, X264_DIRECT_PRED_AUTO, X264_KEYINT_MAX_INFINITE, X264_LOG_INFO, X264_ME_UMH,
+    X264_RC_ABR, X264_RC_CQP, X264_RC_CRF, x264_nal_t, x264_t,
+};
 
 pub struct Encoder {
     encoder: strawberry_x264::Encoder,
 }
 
-const WIDTH: i32 = 864;
+const WIDTH: i32 = 854;
 const HEIGHT: i32 = 480;
 const CHUNKS_PER_FRAME: i32 = 5;
 
@@ -55,12 +59,16 @@ impl Encoder {
             raw.analyse.b_transform_8x8 = 0;
             raw.analyse.i_chroma_qp_offset = 0;
 
-            // Set QP = 32 for all frames.
+            // libdrc recommends setting the quantization parameter to 32;
+            // I find this creates very noticeable compression artifacts.
+            let qp = 32;
             raw.rc.i_rc_method = X264_RC_CQP as i32;
-            raw.rc.i_qp_constant = 32;
-            raw.rc.i_qp_min = 32;
-            raw.rc.i_qp_max = 32;
-            raw.rc.f_ip_factor = 1.0;
+            raw.rc.i_qp_constant = qp;
+            raw.rc.i_qp_min = qp;
+            raw.rc.i_qp_max = qp;
+
+            // Give I-frames more detail
+            raw.rc.f_ip_factor = 1.6;
 
             // Do not output SPS/PPS/SEI/unit delimeters.
             raw.b_repeat_headers = 0;
@@ -76,7 +84,11 @@ impl Encoder {
             raw.b_sliced_threads = 0;
             raw.i_slice_count = 1;
 
-            raw.i_level_idc = 10;
+            // H264 level; A/72 Part 1:2008 https://en.wikipedia.org/wiki/ATSC_standards
+            // libdrc has this unset by default, which causes bad artifacts due to defaulting to a higher level
+            // Gamepad seems to only support 1b ("0.9") or 1.0
+            let h264_level = 0.9;
+            raw.i_level_idc = (h264_level * 10.0) as i32;
 
             unsafe extern "C" fn process_nal_unit_trampoline(
                 _handle: *mut x264_t,
@@ -90,6 +102,7 @@ impl Encoder {
 
             raw.nalu_process = Some(process_nal_unit_trampoline);
         }
+
         let encoder = builder
             .main()
             .build(Colorspace::I420, WIDTH, HEIGHT)
@@ -104,12 +117,11 @@ impl Encoder {
                 .encode_drh(image, resync, (&raw mut context).cast())
                 .map_err(|_| Error::Encoder)?;
         }
-        let chunks: [(*const u8, usize); 5] = context.chunk_array.try_into().map_err(|v: ChunkArray| Error::ChunkCount {length: v.len()})?;
-        let chunks = chunks.map(|(ptr, size)| {
-            unsafe {
-                std::slice::from_raw_parts(ptr, size)
-            }
-        });
+        let chunks: [(*const u8, usize); 5] = context
+            .chunk_array
+            .try_into()
+            .map_err(|v: ChunkArray| Error::ChunkCount { length: v.len() })?;
+        let chunks = chunks.map(|(ptr, size)| unsafe { std::slice::from_raw_parts(ptr, size) });
         Ok((chunks, context.is_idr))
     }
 }
@@ -144,7 +156,8 @@ fn process_nal_unit(nal: &x264_nal_t, ctx: &mut Context) {
 
     assert_eq!(chunk_idx, ctx.chunk_array.len() as i32);
 
-    ctx.chunk_array.push((nal.p_payload, nal.i_payload as usize));
+    ctx.chunk_array
+        .push((nal.p_payload, nal.i_payload as usize));
 
     assert!(ctx.chunk_array.len() <= 5);
 
